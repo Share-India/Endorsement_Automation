@@ -20,6 +20,7 @@ services:
   db:
     image: postgres:18-bookworm
     restart: unless-stopped
+    mem_limit: 512m
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: endorsements
@@ -37,13 +38,15 @@ services:
 
   web:
     <<: *app
-    ports: ["127.0.0.1:3000:3000"]   # only reachable through the HTTPS proxy on this server
+    ports: ["127.0.0.1:${WEB_PORT:-3000}:3000"]   # only reachable through the HTTPS proxy on this server
+    mem_limit: 1g   # the limits protect other apps on the same server
     depends_on: { migrate: { condition: service_completed_successfully } }
     healthcheck: { test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"], interval: 30s, timeout: 10s, retries: 3, start_period: 20s }
 
   worker:
     <<: *app
     command: npx tsx worker/index.ts
+    mem_limit: 768m
     depends_on: { migrate: { condition: service_completed_successfully } }
     stop_grace_period: 60s
 
@@ -53,7 +56,8 @@ services:
     profiles: [n8n]
     image: n8nio/n8n:3.7.6
     restart: unless-stopped
-    ports: ["127.0.0.1:5678:5678"]
+    ports: ["127.0.0.1:${N8N_PORT:-5678}:5678"]
+    mem_limit: 1g
     environment:
       GENERIC_TIMEZONE: Asia/Kolkata
       TZ: Asia/Kolkata

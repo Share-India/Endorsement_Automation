@@ -37,6 +37,7 @@ on the same server as the portal; nothing is installed on an office computer.
    ```
    ssh -L 5678:localhost:5678 USER@SERVER
    ```
+   The second 5678 is the server's `N8N_PORT`; check it with `grep N8N_PORT .env`. For AWS Lightsail add your key: `ssh -i KEY.pem -L ...`
 5. Open http://localhost:5678 and create the owner account straight away. It stays on your server.
 6. In workflow 1, open **Call the portal** and create a **Header Auth** credential. Name: `Authorization`. Value: `Bearer ` followed by the token.
    Choose the same credential in workflows 2 and 3.

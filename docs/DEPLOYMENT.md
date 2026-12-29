@@ -12,38 +12,38 @@ The domain is managed at Cloudflare. Under DNS, Records, add: type `A`, name `en
 proxy status **DNS only** (grey cloud). With the orange cloud, nginx sees Cloudflare instead of the visitor, and all visitors share one sign-in limit.
 `nslookup endorsement.shareindiainsurance.com 1.1.1.1` must show the server's address before step 3. Ports 80 and 443 must be open.
 
-## 1. GitHub, then the server
+## 1. Clone on the server
 
-Create an **empty, private** repository on GitHub (no README, no .gitignore). In PowerShell, in the project folder:
-
-```
-git init -b main
-git add .
-git status --short
-git commit -m "Endorsement portal"
-git remote add origin https://github.com/OWNER/REPO.git
-git push -u origin main
-```
-
-`git status` must not list `.env`, `.devdb` or `storage`; `.gitignore` keeps them out. Passwords never go to GitHub.
-
-A private repository needs a read-only key for the server. On the server:
+The repository is public, so no key is needed:
 
 ```
-ssh-keygen -t ed25519 -f ~/.ssh/endorsement_deploy -N ""
-cat ~/.ssh/endorsement_deploy.pub
-```
-
-Add the printed line on GitHub: repository, Settings, Deploy keys, Add deploy key, without write access. Then on the server:
-
-```
-git clone -c core.sshCommand="ssh -i ~/.ssh/endorsement_deploy" git@github.com:OWNER/REPO.git endorsement-portal
+git clone https://github.com/Share-India/Endorsement_Automation.git endorsement-portal
 cd endorsement-portal
+bash deploy/check-server.sh
 bash deploy/make-env.sh
 ```
 
+Never commit `.env`, client documents or insurers' own files: everybody can read this repository. `.gitignore` keeps `.env`, `.devdb` and `storage` out.
+Run `make-env.sh` while your other apps are running, so it sees which ports they use.
+
 The last command makes `.env` on the server with the portal's address, random database passwords and the n8n token. Email is off until you set it up
 ([EMAIL_SETUP.md](EMAIL_SETUP.md)). Keep a copy of `.env` in a password manager, and never change the two database passwords after the first start.
+
+### A server that already runs another app (AWS Lightsail)
+
+- Take a **snapshot** of the instance first (Lightsail, Snapshots).
+- Use the address the instance has now. Attaching a new static IP changes the public address, so every domain that already points here would need updating.
+- Lightsail firewall: keep every rule that is there now. Add only 80 and 443 if they are missing. Do **not** open the portal's 3000 or n8n's 5678.
+- The portal takes free ports by itself (`WEB_PORT` and `N8N_PORT` in `.env`), has its own database container, and limits its own memory.
+- `bash deploy/check-server.sh` looks for problems and changes nothing. Solve every STOP line first.
+- Never use `docker system prune`, `docker compose down -v`, or `systemctl restart` for nginx or Docker here. If Docker is already installed, do not install it again.
+
+Too little memory? Add 4 GB of swap once (only if `swapon --show` prints nothing):
+
+```
+sudo fallocate -l 4G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+```
 
 ## 2. Start
 
@@ -60,13 +60,12 @@ After every later change in `.env`, run `docker compose up -d` again. `docker co
 ## 3. HTTPS
 
 ```
-sudo cp deploy/nginx.conf /etc/nginx/conf.d/endorsement.conf
-sudo nginx -t && sudo systemctl reload nginx
+sudo bash deploy/install-nginx.sh
 sudo certbot --nginx --redirect -d endorsement.shareindiainsurance.com
 ```
 
-Then https://endorsement.shareindiainsurance.com/api/health should answer `{"ok":true}`. The portal itself listens only on `127.0.0.1:3000`.
-If port 3000 is already used on the server (`sudo ss -ltnp | grep :3000`), change the first 3000 of `127.0.0.1:3000:3000` in `docker-compose.yml` and both `proxy_pass` lines.
+Then https://endorsement.shareindiainsurance.com/api/health should answer `{"ok":true}`. The portal itself listens only on the server's own `127.0.0.1`, on the `WEB_PORT` of `.env`.
+The script adds one file, tests it, and takes it out again if nginx refuses it, so other sites keep running.
 "502 Bad Gateway" while the containers run usually means SELinux: `sudo setsebool -P httpd_can_network_connect 1`.
 
 If several web servers stand in front of the portal, the last one must see the real visitor address, or all visitors share one sign-in limit.
