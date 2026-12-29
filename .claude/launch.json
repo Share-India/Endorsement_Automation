@@ -1,0 +1,4 @@
+{ "version": "0.0.1", "configurations": [
+  { "name": "portal", "runtimeExecutable": "npm", "runtimeArgs": ["run", "start"], "port": 3000 },
+  { "name": "test-mailbox", "runtimeExecutable": "npm", "runtimeArgs": ["run", "mail:dev"], "port": 8025 }
+] }

@@ -1,0 +1,121 @@
+{
+  "id": "3xslaxremindersx",
+  "name": "Endorsements 3: Overdue reminders",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "sla-time-0000-4000-8000-000000000000",
+      "name": "Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "portal",
+              "name": "portal_url",
+              "type": "string",
+              "value": "http://web:3000"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "sla-set-0000-4000-8000-000000000000",
+      "name": "Portal address",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.portal_url }}/api/automation/sla",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 240000
+        }
+      },
+      "id": "sla-http-0000-4000-8000-000000000000",
+      "name": "Call the portal",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "content": "## Overdue reminders\nEach overdue endorsement is raised once a day, with one summary email per employee.\n\nBefore use: in \"Call the portal\" select a Header Auth credential (name: Authorization, value: Bearer <AUTOMATION_TOKEN>).\n\nThe portal address http://web:3000 works when n8n runs in the portal's own Docker Compose set. Elsewhere, write the public address.",
+        "height": 260,
+        "width": 420
+      },
+      "id": "sla-note-0000-4000-8000-000000000000",
+      "name": "Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -260
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule": {
+      "main": [
+        [
+          {
+            "node": "Portal address",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Portal address": {
+      "main": [
+        [
+          {
+            "node": "Call the portal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "all",
+    "saveManualExecutions": true,
+    "errorWorkflow": "5xfailurexalertx"
+  },
+  "pinData": {},
+  "tags": []
+}

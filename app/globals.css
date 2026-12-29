@@ -1,0 +1,33 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/public-sans';
+
+@theme {
+  --color-navy: #0b1f3a; --color-navy-2: #15305a; --color-royal: #1f5cb8; --color-royal-dark: #184a96; --color-sky: #e8f0fb; --color-brand: #0a86cf;
+  --color-mist: #f4f6f9; --color-ink: #1d2939; --color-soft: #56637a; --color-line: #dfe4ec;
+  --color-ok: #0b7a6b; --color-ok-bg: #e2f4f0; --color-warn: #925400; --color-warn-bg: #fdf1dc; --color-bad: #b3261e; --color-bad-bg: #fcebea;
+  --font-sans: 'Public Sans Variable', system-ui, sans-serif;
+  --radius-card: 10px;
+}
+@layer base {
+  html { color-scheme: light; }
+  body { @apply bg-mist font-sans text-ink antialiased; font-size: 15px; line-height: 1.5; }
+  h1, h2, h3 { @apply font-semibold text-navy; text-wrap: balance; }
+  button:not(:disabled), select, summary { cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--color-royal); outline-offset: 2px; }
+  table { font-variant-numeric: tabular-nums; }
+  dialog::backdrop { background: rgb(11 31 58 / 0.45); }
+}
+@layer components {
+  .card { @apply rounded-card border border-line bg-white; }
+  .btn { @apply inline-flex min-h-10 items-center justify-center gap-2 rounded-lg px-4 text-sm font-semibold whitespace-nowrap transition-colors disabled:opacity-55; }
+  .btn-primary { @apply bg-royal text-white hover:bg-royal-dark; }
+  .btn-ghost { @apply border border-line bg-white text-navy hover:bg-mist; }
+  .btn-danger { @apply border border-bad/30 bg-white text-bad hover:bg-bad-bg; }
+  .btn-sm { @apply min-h-8 px-3 text-[13px]; }
+  .input { @apply min-h-10 w-full rounded-lg border border-[#c5cedb] bg-white px-3 py-2 text-[15px] text-ink placeholder:text-[#7d899c] focus:border-royal focus:outline-2 focus:outline-royal/25 disabled:bg-mist; }
+  .input[aria-invalid='true'] { @apply border-bad; }
+  .link { @apply font-medium text-royal hover:underline; }
+  .th { @apply bg-mist px-3 py-2.5 text-left text-xs font-semibold whitespace-nowrap text-soft; }
+  .td { @apply border-t border-line px-3 py-2.5 align-top text-sm; }
+}
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

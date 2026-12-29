@@ -1,0 +1,121 @@
+{
+  "id": "2xreadxinboxxjso",
+  "name": "Endorsements 2: Read insurer replies",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "inbox-time-0000-4000-8000-0000000000",
+      "name": "Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "portal",
+              "name": "portal_url",
+              "type": "string",
+              "value": "http://web:3000"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "inbox-set-0000-4000-8000-00000000000",
+      "name": "Portal address",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.portal_url }}/api/automation/inbox",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 240000
+        }
+      },
+      "id": "inbox-http-0000-4000-8000-0000000000",
+      "name": "Call the portal",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "content": "## Read insurer replies\nReads new emails, matches them, updates the status and notifies people. Doubtful emails go to Email review in the portal. The message ID stops double processing.\n\nBefore use: in \"Call the portal\" select a Header Auth credential (name: Authorization, value: Bearer <AUTOMATION_TOKEN>).\n\nThe portal address http://web:3000 works when n8n runs in the portal's own Docker Compose set. Elsewhere, write the public address.",
+        "height": 260,
+        "width": 420
+      },
+      "id": "inbox-note-0000-4000-8000-0000000000",
+      "name": "Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -260
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule": {
+      "main": [
+        [
+          {
+            "node": "Portal address",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Portal address": {
+      "main": [
+        [
+          {
+            "node": "Call the portal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "all",
+    "saveManualExecutions": true,
+    "errorWorkflow": "5xfailurexalertx"
+  },
+  "pinData": {},
+  "tags": []
+}

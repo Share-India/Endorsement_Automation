@@ -1,0 +1,67 @@
+# Production set: database, one-time migration, web app, worker.
+# Needs a .env file with the settings of .env.example plus POSTGRES_PASSWORD and APP_DB_PASSWORD
+# (letters and numbers only, because they become part of a connection address). See docs/DEPLOYMENT.md.
+name: endorsement-portal
+
+x-app: &app
+  build: .
+  image: endorsement-portal
+  restart: unless-stopped
+  env_file: .env
+  environment: &appenv
+    DATABASE_URL: postgres://endorse_app:${APP_DB_PASSWORD:?set APP_DB_PASSWORD in .env}@db:5432/endorsements
+    MIGRATION_DATABASE_URL: ""   # the running app never gets the owner login
+    POSTGRES_PASSWORD: ""
+    STORAGE_DIR: /data
+  volumes: [files:/data]
+  logging: { driver: json-file, options: { max-size: 10m, max-file: "5" } }
+
+services:
+  db:
+    image: postgres:18-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: endorsements
+    volumes: [database:/var/lib/postgresql]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U postgres -d endorsements"], interval: 5s, timeout: 5s, retries: 20 }
+
+  migrate:
+    <<: *app
+    restart: "no"
+    command: npx tsx scripts/migrate.ts
+    environment:
+      <<: *appenv
+      MIGRATION_DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@db:5432/endorsements
+    depends_on: { db: { condition: service_healthy } }
+
+  web:
+    <<: *app
+    ports: ["127.0.0.1:3000:3000"]   # only reachable through the HTTPS proxy on this server
+    depends_on: { migrate: { condition: service_completed_successfully } }
+    healthcheck: { test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"], interval: 30s, timeout: 10s, retries: 3, start_period: 20s }
+
+  worker:
+    <<: *app
+    command: npx tsx worker/index.ts
+    depends_on: { migrate: { condition: service_completed_successfully } }
+    stop_grace_period: 60s
+
+  # Optional, free self-hosted n8n: docker compose --profile n8n up -d (see docs/N8N.md).
+  # Reached only through an SSH tunnel, so it needs no domain and is never open to the internet.
+  n8n:
+    profiles: [n8n]
+    image: n8nio/n8n:3.7.6
+    restart: unless-stopped
+    ports: ["127.0.0.1:5678:5678"]
+    environment:
+      GENERIC_TIMEZONE: Asia/Kolkata
+      TZ: Asia/Kolkata
+      N8N_SECURE_COOKIE: "false"   # the SSH tunnel encrypts; the browser itself sees http://localhost:5678
+    volumes: [n8n:/home/node/.n8n, "./n8n:/workflows:ro,z"]
+    logging: { driver: json-file, options: { max-size: 10m, max-file: "5" } }
+
+volumes:
+  database:
+  files:
+  n8n:

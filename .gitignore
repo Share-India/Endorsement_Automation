@@ -1,0 +1,12 @@
+node_modules
+.next
+.env
+.env.*
+!.env.example
+*.dump
+*.tgz
+.devdb
+storage
+*.tsbuildinfo
+next-env.d.ts
+.claude/settings.local.json

@@ -1,0 +1,121 @@
+{
+  "id": "1xsendxemailsxjs",
+  "name": "Endorsements 1: Send queued emails",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "outbox-time-0000-4000-8000-000000000",
+      "name": "Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "portal",
+              "name": "portal_url",
+              "type": "string",
+              "value": "http://web:3000"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "outbox-set-0000-4000-8000-0000000000",
+      "name": "Portal address",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.portal_url }}/api/automation/outbox",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 240000
+        }
+      },
+      "id": "outbox-http-0000-4000-8000-000000000",
+      "name": "Call the portal",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "content": "## Send queued emails\nSends new requests, follow-ups and notifications, and retries failed ones. Every email has its own key, so running this twice never sends twice.\n\nBefore use: in \"Call the portal\" select a Header Auth credential (name: Authorization, value: Bearer <AUTOMATION_TOKEN>).\n\nThe portal address http://web:3000 works when n8n runs in the portal's own Docker Compose set. Elsewhere, write the public address.",
+        "height": 260,
+        "width": 420
+      },
+      "id": "outbox-note-0000-4000-8000-000000000",
+      "name": "Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -260
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule": {
+      "main": [
+        [
+          {
+            "node": "Portal address",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Portal address": {
+      "main": [
+        [
+          {
+            "node": "Call the portal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "all",
+    "saveManualExecutions": true,
+    "errorWorkflow": "5xfailurexalertx"
+  },
+  "pinData": {},
+  "tags": []
+}
