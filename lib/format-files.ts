@@ -5,10 +5,12 @@ import JSZip from 'jszip';
 import { DOMParser, XMLSerializer } from '@xmldom/xmldom';
 import { AppError } from './errors';
 import type { Field } from './fields';
+import { autoSource, norm } from './format-fields';
+import { editXls, isDateFormat, isXls, readXls, type XlsEdit } from './xls';
 
 /** `at` is where a value goes. Excel: "C" a column of the list, "C5" a cell, "C5_" the blank inside the text of a cell. Word: "col2" a column of the list, "c0.1.2" a table cell, "p4.0" a blank in a paragraph. */
-export type Spot = { at: string; label: string; options?: string[]; isDate?: boolean };
-export type Layout = { sheet?: string; table?: { header: number; first: number; samples: number; footer: number; footerText: string; index?: number; columns: Record<string, string> } };
+export type Spot = { at: string; label: string; options?: string[]; isDate?: boolean; /** From a line such as "Mandatory" above the heading */ required?: boolean; help?: string; /** The insurer already wrote this in every row */ fixed?: string; max?: number };
+export type Layout = { sheet?: string; table?: { header: number; first: number; samples: number; footer: number; footerText: string; index?: number; columns: Record<string, string> }; /** How the file wants dates written, per place; "*" is for the rest */ dates?: Record<string, string>; /** The insurer asks for text in every cell */ text?: boolean };
 export type Seg = string | { at: string };
 export type ViewCell = { s: Seg[]; cs?: number; rs?: number; b?: boolean };
 export type View = ({ p: Seg[] } | { t: ViewCell[][] })[];
@@ -49,7 +51,7 @@ const openZip = async (data: Buffer, part: string) => { const z = await JSZip.lo
 const save = (z: JSZip) => z.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
 
 // Excel -------------------------------------------------------------------------
-async function book(data: Buffer) { const wb = new ExcelJS.Workbook(); try { await wb.xlsx.load(data as any); } catch { throw unreadable(); } return wb; }
+async function book(data: Buffer) { if (isXls(data)) { try { return readXls(data); } catch { throw unreadable(); } } const wb = new ExcelJS.Workbook(); try { await wb.xlsx.load(data as any); } catch { throw unreadable(); } return wb; }
 /** A sheet as text, with merged cells resolved. */
 function grid(ws: ExcelJS.Worksheet) {
   const rows = Math.min(ws.rowCount, 400), cols = Math.min(ws.columnCount, 120), merges = new Map<string, { r: number; c: number; r2: number; c2: number }>();
@@ -70,8 +72,24 @@ function listOptions(wb: ExcelJS.Workbook, ws: ExcelJS.Worksheet, r: number, c: 
   }
   out = [...new Set(out.map(tidy).filter((x) => x && x.length <= 100))]; return out.length && out.length <= 100 ? out : undefined;
 }
+/** Lists of allowed values on another sheet, under the same headings as the columns of the form. */
+function referenceLists(wb: ExcelJS.Workbook, ws: ExcelJS.Worksheet, heads: Map<string, string>): Map<string, string[]> {
+  for (const other of wb.worksheets) {
+    if (other === ws) continue; const g = grid(other);
+    for (let r = 1; r <= Math.min(g.rows, 60); r++) {
+      const found = new Map<string, string[]>();
+      for (let c = 1; c <= g.cols; c++) { const at = heads.get(norm(g.text(r, c))); if (!at || found.has(at) || /\b(date|dob|doj|dol|birth)\b/.test(norm(g.text(r, c)))) continue; const list: string[] = []; for (let y = r + 1; y <= g.rows && g.text(y, c); y++) list.push(g.text(y, c)); const values = [...new Set(list)]; if (values.length > 1 && values.length <= 100 && values.every((x) => x.length <= 100)) found.set(at, values); }
+      if (found.size >= 2) return found;
+    }
+  }
+  return new Map();
+}
+/** "DD/MMM/YYYY" when a heading asks for dates in that form. */
+const dateHint = (s: string) => s.match(/\bdd?([-/. ])mmm?\1yyyy\b/i)?.[0].toLowerCase().replace(/^d(?!d)/, 'dd');
 const asLabel = (s: string) => s.length > 0 && s.length <= MAX_LABEL && /[a-z]/i.test(s) && !/^\d[\d\s/.,-]*$/.test(s);
 
+/** "Ensure remarks are within 225 characters" */
+function remarkLimit(wb: ExcelJS.Workbook) { for (const w of wb.worksheets) for (let r = 1; r <= Math.min(w.rowCount, 40); r++) for (let c = 1; c <= 4; c++) { const m = String(plain(w.getCell(r, c).value) ?? '').match(/remarks?\b.{0,30}\b(\d{2,4}) characters/i); if (m) return +m[1]; } }
 function findExcel(wb: ExcelJS.Workbook, ws: ExcelJS.Worksheet): { layout: Layout; spots: Spot[] } {
   const g = grid(ws), spots: Spot[] = [];
   // The heading row of a list: the longest unbroken run of short texts. The first one wins, because example rows below can be as long.
@@ -90,10 +108,23 @@ function findExcel(wb: ExcelJS.Workbook, ws: ExcelJS.Worksheet): { layout: Layou
     const first = Math.max(...best.cells.map((x) => g.box(best.r, x.c).r2)) + 1, at = best.cells.map((x) => x.c), need = Math.max(2, Math.ceil(at.length * 0.4));
     const filled = (r: number) => at.filter((c) => g.text(r, c)); let r = first;
     while (r <= g.rows) { const f = filled(r); if (f.length >= need || (f.length === 1 && /^\d{1,4}\.?$/.test(g.text(r, f[0])))) r++; else break; }
+    // Rows in which the insurer already wrote one thing, such as "Addition of member", and left the rest empty
+    let pre = '', values: string[] = [];
+    if (r === first && filled(r).length === 1 && filled(r)[0] !== at[0]) { const c = filled(r)[0]; let y = r; while (y <= g.rows && filled(y).length === 1 && filled(y)[0] === c && g.text(y, c).length <= 60) values.push(g.text(y++, c)); if (values.length > 1) { r = y; pre = letters(c); values = [...new Set(values)]; } }
     let foot = r; while (foot <= g.rows && !Array.from({ length: g.cols }, (_, i) => g.text(foot, i + 1)).some(Boolean)) foot++;
     const footer = foot <= g.rows ? foot : 0;
     layout.table = { header: best.r, first, samples: r - first, footer, footerText: footer ? Array.from({ length: g.cols }, (_, i) => g.text(footer, i + 1)).find(Boolean)! : '', columns: Object.fromEntries(best.cells.map((x) => [letters(x.c), x.label])) };
-    for (const x of best.cells) if (!ws.getCell(first, x.c).formula) spots.push({ at: letters(x.c), label: x.label, options: listOptions(wb, ws, first, x.c), isDate: /[dy]/i.test((ws.getCell(first, x.c).numFmt ?? '').replace(/\[.*?\]|"[^"]*"/g, '')) });
+    const note = (c: number) => { if (best.r < 2) return ''; const b = g.box(best.r - 1, c); return g.own(b.r, b.c); }, noted = best.cells.some((x) => /^mandatory/i.test(note(x.c)));
+    const lists = referenceLists(wb, ws, new Map(best.cells.map((x) => [norm(x.label), letters(x.c)]))), dates: Record<string, string> = {}, max = remarkLimit(wb);
+    for (const x of best.cells) {
+      const n = noted ? note(x.c) : '', at = letters(x.c), hint = dateHint(x.label) ?? dateHint(n), cell = ws.getCell(first, x.c); if (hint) { dates[at] = hint; dates['*'] ??= hint; }
+      if (cell.formula) continue;
+      const help = n.replace(/^mandatory/i, '').replace(/^[\s(–-]+|[\s)]+$/g, '').slice(0, 200);
+      spots.push({ at, label: x.label, options: listOptions(wb, ws, first, x.c) ?? (pre === at && values.length > 1 ? values : lists.get(at)), isDate: isDateFormat(cell.numFmt ?? ''), ...(noted ? { required: /^mandatory/i.test(n) && !/^mandatory\s*(if|for|in case)\b/i.test(n) } : {}), ...(help.length > 3 && !(hint && help.length < 14) && !/^please (select|choose)/i.test(help) ? { help: /^if required to change$/i.test(help) ? 'Fill in if this is what changes' : /^(if|for|in case)\b/i.test(help) ? `Needed ${help}` : help } : {}), ...(pre === at && values.length === 1 ? { fixed: values[0] } : {}), ...(max && /remark/i.test(x.label) ? { max } : {}) });
+    }
+    const written = wb.worksheets.some((w) => { for (let y = 1; y <= Math.min(w.rowCount, 5); y++) if (/all (the )?(fields|columns|cells).{0,20} text format/i.test(String(plain(w.getCell(y, 1).value) ?? ''))) return true; return false; });
+    if (written) { layout.text = true; for (const w of dates['*'] ? [] : wb.worksheets) for (let y = 1; y <= Math.min(w.rowCount, 40); y++) for (let c = 1; c <= 10; c++) { const h = dateHint(String(plain(w.getCell(y, c).value) ?? '').slice(0, 200)); if (h) dates['*'] ??= h; } }
+    if (Object.keys(dates).length) layout.dates = dates;
   }
   // Single cells: "Policy No: | (empty)" or "Policy No: ______"
   const end = layout.table ? layout.table.header - 1 : g.rows, cells: Spot[] = [];
@@ -101,11 +132,12 @@ function findExcel(wb: ExcelJS.Workbook, ws: ExcelJS.Worksheet): { layout: Layou
     const label = g.text(r, c); if (!label) continue;
     const inside = [...label.matchAll(BLANK)][0];
     if (inside) { const l = inside[1] ?? label.slice(0, inside.index); if (asLabel(l)) cells.push({ at: `${letters(c)}${r}_`, label: l }); continue; }
-    if (!asLabel(label)) continue;
+    if (!asLabel(label) || /^mandatory/i.test(label)) continue;
+    if (layout.table && r === layout.table.header - 1 && g.box(r, c).c2 > c && /:\s*$/.test(label)) continue; // the title of the list
     let n = g.box(r, c).c2 + 1; if (g.text(r, n) === ':') n = g.box(r, n).c2 + 1;
     if (n > g.cols + 1 || g.own(g.box(r, n).r, g.box(r, n).c)) continue;
     const b = ws.getCell(r, n).border, boxed = !!(b?.bottom || b?.right || b?.top), marked = /[:*]\s*$/.test(label) || g.text(r, g.box(r, c).c2 + 1) === ':';
-    if (marked || boxed) cells.push({ at: `${letters(n)}${r}`, label, options: listOptions(wb, ws, r, n), isDate: /[dy]/i.test((ws.getCell(r, n).numFmt ?? '').replace(/General|\[.*?\]|"[^"]*"/g, '')) });
+    if (marked || boxed || ['policy_number', 'insured_name'].includes(autoSource(label) ?? '')) cells.push({ at: `${letters(n)}${r}`, label, options: listOptions(wb, ws, r, n), isDate: isDateFormat(ws.getCell(r, n).numFmt ?? '') });
   }
   return { layout, spots: [...cells, ...spots] };
 }
@@ -149,21 +181,45 @@ export async function readExcel(data: Buffer, layout: Layout, places: string[], 
 
 /** The formula as Excel writes it when it is copied down by some rows: E5 becomes E6, $E$5 and texts stay. */
 const down = (f: string, by: number) => f.split(/("[^"]*"|'[^']*')/).map((s, i) => i % 2 ? s : s.replace(/(?<![A-Za-z0-9_.])(\$?[A-Z]{1,3})(\d+)(?![\d(A-Za-z_.])/g, (_, L, n) => L + (+n + by))).join('');
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const writtenDate = (iso: string, form: string) => { const [y, m, d] = iso.split('-'); return form.replace('yyyy', y).replace('mmm', MONTHS[+m - 1]).replace('mm', m).replace('dd', d); };
+const dateForm = (layout: Layout, at: string) => layout.dates?.[at] ?? layout.dates?.['*'] ?? 'dd-mm-yyyy';
+/** What goes into a cell: a real date or number where the cell can show it, otherwise text. `code` is the number format of the cell. */
+function cellValue(v: Value, code: string, layout: Layout, at: string): { text: string } | { number: number; format?: string } | null {
+  const text = safe(v.text), form = dateForm(layout, at); if (!text) return null;
+  if (v.type === 'date' && /^\d{4}-\d\d-\d\d$/.test(text)) return layout.text || code === '@' ? { text: writtenDate(text, form) } : { number: Date.parse(text) / 864e5 + 25569, ...(isDateFormat(code) ? {} : { format: form }) };
+  return v.type === 'number' && /^-?\d{1,15}(\.\d+)?$/.test(text) && !layout.text && !isDateFormat(code) ? { number: +text } : { text };
+}
+/** The same for an old .xls file. */
+async function fillXls(data: Buffer, layout: Layout, places: string[], rows: Row[]) {
+  const wb = await book(data), ws = wb.getWorksheet(layout.sheet!), t = layout.table, edits: XlsEdit[] = []; if (!ws) throw unreadable();
+  const by = t?.footer ? Math.max(0, rows.length - (t.footer - t.first)) : 0, code = (r: number, c: number) => ws.getCell(r, c).numFmt ?? 'General';
+  if (t && Object.keys(t.columns).some((L) => ws.getCell(t.first, num(L)).formula)) throw new AppError('This old .xls file has columns with formulas. Open it in Excel, choose Save As, save it as .xlsx, and upload that file.');
+  if (t) for (let r = t.first; r < t.first + t.samples; r++) for (const L of Object.keys(t.columns)) edits.push({ r: r + (by && r >= t.footer ? by : 0), c: num(L), value: null });
+  for (const p of places) {
+    if (isColumn(p)) { rows.forEach((v, i) => { const x = v[p] && cellValue(v[p], code(t!.first, num(p)), layout, p); if (x) edits.push({ r: t!.first + i, c: num(p), like: t!.first, value: x }); }); continue; }
+    const v = rows[0]?.[p], [, L, n, inside] = p.match(/^([A-Z]+)(\d+)(_?)$/)!; if (!v) continue;
+    if (!inside) { edits.push({ r: +n, c: num(L), value: cellValue(v, code(+n, num(L)), layout, p) }); continue; }
+    const old = String(plain(ws.getCell(+n, num(L)).value) ?? ''), shown = display(v); edits.push({ r: +n, c: num(L), value: { text: [...old.matchAll(BLANK)].length ? old.replace(new RegExp(BLANK.source), () => shown) : `${old} ${shown}` } });
+  }
+  try { return editXls(data, layout.sheet!, edits, { from: t?.footer ?? 0, by }); } catch { throw unreadable(); }
+}
 async function fillExcel(data: Buffer, layout: Layout, places: string[], rows: Row[]) {
+  if (isXls(data)) return fillXls(data, layout, places, rows);
   const z = await openZip(data, 'xl/workbook.xml'), xml = async (p: string) => parse(await z.file(p)!.async('string'));
   const wb = await xml('xl/workbook.xml'), rid = all(wb, 'sheet').find((s) => s.getAttribute('name') === layout.sheet), rel = all(await xml('xl/_rels/workbook.xml.rels'), 'Relationship').find((r) => r.getAttribute('Id') === Array.from(rid?.attributes ?? []).map((a: any) => a).find((a: any) => a.localName === 'id' && a.prefix)?.value);
   if (!rel) throw unreadable();
   const target = rel.getAttribute('Target') as string, path = target.startsWith('/') ? target.slice(1) : `xl/${target}`, doc = await xml(path), body = all(doc, 'sheetData')[0], t = layout.table;
   const shared = z.file('xl/sharedStrings.xml') ? all(await xml('xl/sharedStrings.xml'), 'si').map((s) => all(s, 't').map((x) => x.textContent).join('')) : [];
   const styles = z.file('xl/styles.xml') ? await xml('xl/styles.xml') : null, dateStyles = new Map<string, string>();
-  const dateStyle = (s: string) => {
-    if (!styles) return s; if (dateStyles.has(s)) return dateStyles.get(s)!;
-    const xfs = all(styles, 'cellXfs')[0], list = kids(xfs, 'xf'), xf = list[+s || 0], id = +(xf?.getAttribute('numFmtId') ?? 0);
-    let fmts = all(styles, 'numFmts')[0]; const code = (fmts ? kids(fmts, 'numFmt') : []).find((n: El) => +n.getAttribute('numFmtId') === id)?.getAttribute('formatCode') ?? '';
-    if ((id >= 14 && id <= 17) || id === 22 || /[dy]/i.test(code.replace(/\[.*?\]|"[^"]*"/g, ''))) { dateStyles.set(s, s); return s; }
-    let own = fmts && kids(fmts, 'numFmt').find((n: El) => n.getAttribute('formatCode') === 'dd-mm-yyyy');
-    if (!own) { if (!fmts) { fmts = make(xfs, 'numFmts'); styles.documentElement.insertBefore(fmts, styles.documentElement.firstChild); } own = make(xfs, 'numFmt'); own.setAttribute('numFmtId', String(Math.max(200, ...kids(fmts, 'numFmt').map((n: El) => +n.getAttribute('numFmtId') + 1)))); own.setAttribute('formatCode', 'dd-mm-yyyy'); fmts.appendChild(own); fmts.setAttribute('count', String(kids(fmts, 'numFmt').length)); }
-    const copy = xf ? xf.cloneNode(true) : make(xfs, 'xf'); copy.setAttribute('numFmtId', own.getAttribute('numFmtId')); copy.setAttribute('applyNumberFormat', '1'); xfs.appendChild(copy); xfs.setAttribute('count', String(list.length + 1)); dateStyles.set(s, String(list.length)); return String(list.length);
+  const codeOf = (s: string) => { if (!styles) return 'General'; const xf = kids(all(styles, 'cellXfs')[0], 'xf')[+s || 0], id = +(xf?.getAttribute('numFmtId') ?? 0); return id === 49 ? '@' : (id >= 14 && id <= 17) || id === 22 ? 'dd-mm-yy' : all(styles, 'numFmt').find((n: El) => +n.getAttribute('numFmtId') === id && n.parentNode.localName === 'numFmts')?.getAttribute('formatCode') ?? 'General'; };
+  const dateStyle = (s: string, form: string) => {
+    const key = `${s}|${form}`; if (!styles) return s; if (dateStyles.has(key)) return dateStyles.get(key)!;
+    const xfs = all(styles, 'cellXfs')[0], list = kids(xfs, 'xf'), xf = list[+s || 0];
+    let fmts = all(styles, 'numFmts')[0];
+    let own = fmts && kids(fmts, 'numFmt').find((n: El) => n.getAttribute('formatCode') === form);
+    if (!own) { if (!fmts) { fmts = make(xfs, 'numFmts'); styles.documentElement.insertBefore(fmts, styles.documentElement.firstChild); } own = make(xfs, 'numFmt'); own.setAttribute('numFmtId', String(Math.max(200, ...kids(fmts, 'numFmt').map((n: El) => +n.getAttribute('numFmtId') + 1)))); own.setAttribute('formatCode', form); fmts.appendChild(own); fmts.setAttribute('count', String(kids(fmts, 'numFmt').length)); }
+    const copy = xf ? xf.cloneNode(true) : make(xfs, 'xf'); copy.setAttribute('numFmtId', own.getAttribute('numFmtId')); copy.setAttribute('applyNumberFormat', '1'); xfs.appendChild(copy); xfs.setAttribute('count', String(list.length + 1)); dateStyles.set(key, String(list.length)); return String(list.length);
   };
   const rowMap = new Map<number, El>(kids(body, 'row').map((r) => [+r.getAttribute('r'), r]));
   // More records than the space above the notes under the list: move the notes down
@@ -176,21 +232,20 @@ async function fillExcel(data: Buffer, layout: Layout, places: string[], rows: R
   const cellAt = (L: string, n: number, add = true) => { const r = add ? rowAt(n) : rowMap.get(n); if (!r) return null; const list = kids(r, 'c'); let c = list.find((x) => x.getAttribute('r') === L + n); if (!c && add) { c = make(body, 'c'); c.setAttribute('r', L + n); r.insertBefore(c, list.find((x) => num(x.getAttribute('r').replace(/\d+/, '')) > num(L)) ?? null); } return c; };
   const clear = (c: El) => { kids(c).filter((x) => ['v', 'is'].includes(x.localName)).forEach((x) => c.removeChild(x)); c.removeAttribute('t'); };
   const read = (c: El) => { const v = kids(c, 'v')[0]?.textContent ?? ''; return c.getAttribute('t') === 's' ? shared[+v] ?? '' : kids(c, 'is')[0] ? all(c, 't').map((x) => x.textContent).join('') : v; };
-  const put = (L: string, n: number, v: Value, like?: string) => {
+  const wide: string[] = [];
+  const put = (L: string, n: number, v: Value, place: string, like?: string) => {
     const c = cellAt(L, n)!; if (kids(c, 'f').length) return; // the insurer's own formula stays
     clear(c); if (!c.getAttribute('s') && like) c.setAttribute('s', like);
-    const text = safe(v.text); if (!text) return;
-    const day = v.type === 'date' && text.match(/^(\d{4})-(\d\d)-(\d\d)$/), value = make(body, 'v');
-    if (day) { c.setAttribute('s', dateStyle(c.getAttribute('s') || '0')); value.appendChild(doc.createTextNode(String(Date.UTC(+day[1], +day[2] - 1, +day[3]) / 864e5 + 25569))); c.appendChild(value); }
-    else if (v.type === 'number' && /^-?\d{1,15}(\.\d+)?$/.test(text)) { value.appendChild(doc.createTextNode(text)); c.appendChild(value); }
-    else { c.setAttribute('t', 'inlineStr'); const is = make(body, 'is'), x = make(body, 't'); x.setAttribute('xml:space', 'preserve'); x.appendChild(doc.createTextNode(text)); is.appendChild(x); c.appendChild(is); }
+    const into = cellValue(v, codeOf(c.getAttribute('s') || '0'), layout, place); if (!into) return;
+    if ('number' in into) { if (v.type === 'date') wide.push(L); if (into.format) c.setAttribute('s', dateStyle(c.getAttribute('s') || '0', into.format)); const value = make(body, 'v'); value.appendChild(doc.createTextNode(String(into.number))); c.appendChild(value); }
+    else { const { text } = into; c.setAttribute('t', 'inlineStr'); const is = make(body, 'is'), x = make(body, 't'); x.setAttribute('xml:space', 'preserve'); x.appendChild(doc.createTextNode(text)); is.appendChild(x); c.appendChild(is); }
   };
   if (t) for (let r = t.first; r < t.first + t.samples; r++) for (const L of Object.keys(t.columns)) { const c = cellAt(L, r, false); if (c && !kids(c, 'f').length) clear(c); }
   for (const p of places) {
-    if (isColumn(p)) { const like = t && cellAt(p, t.first, false)?.getAttribute('s'); rows.forEach((v, i) => v[p] && put(p, t!.first + i, v[p], like || undefined)); continue; }
+    if (isColumn(p)) { const like = t && cellAt(p, t.first, false)?.getAttribute('s'); rows.forEach((v, i) => v[p] && put(p, t!.first + i, v[p], p, like || undefined)); continue; }
     const v = rows[0]?.[p], [, L, n, inside] = p.match(/^([A-Z]+)(\d+)(_?)$/)!; if (!v) continue;
-    if (!inside) { put(L, +n, v); continue; }
-    const old = read(cellAt(L, +n)!), shown = display(v); put(L, +n, { type: 'text', text: [...old.matchAll(BLANK)].length ? old.replace(new RegExp(BLANK.source), () => shown) : `${old} ${shown}` });
+    if (!inside) { put(L, +n, v, p); continue; }
+    const old = read(cellAt(L, +n)!), shown = display(v); put(L, +n, { type: 'text', text: [...old.matchAll(BLANK)].length ? old.replace(new RegExp(BLANK.source), () => shown) : `${old} ${shown}` }, p);
   }
   if (t) for (const L of Object.keys(t.columns)) { // a calculated column goes on for every record
     const from = cellAt(L, t.first, false), f = from && kids(from, 'f')[0]?.textContent; if (!f) continue;
@@ -201,6 +256,19 @@ async function fillExcel(data: Buffer, layout: Layout, places: string[], rows: R
   if (!all(wb, 'calcPr').length) { const after = ['definedNames', 'externalReferences', 'functionGroups', 'sheets'].map((n) => all(wb, n)[0]).find(Boolean); after.parentNode.insertBefore(make(after, 'calcPr'), after.nextSibling); }
   all(doc, 'dimension').forEach((d) => d.parentNode.removeChild(d));
   all(wb, 'calcPr').forEach((c) => c.setAttribute('fullCalcOnLoad', '1'));
+  // A date in a column that is too narrow would show as ####
+  for (const L of new Set(wide)) {
+    const n = num(L), list = all(doc, 'col'), c = list.find((x) => +x.getAttribute('min') <= n && n <= +x.getAttribute('max')); if (!c || +c.getAttribute('width') >= 12) continue;
+    const from = +c.getAttribute('min'), to = +c.getAttribute('max'), part = (a: number, b: number) => { const x = c.cloneNode(true); x.setAttribute('min', String(a)); x.setAttribute('max', String(b)); c.parentNode.insertBefore(x, c); return x; };
+    if (from < n) part(from, n - 1); const own = part(n, n); own.setAttribute('width', '12'); own.setAttribute('customWidth', '1'); if (to > n) part(n + 1, to); c.parentNode.removeChild(c);
+  }
+  // The file opens on the sheet that was filled in, and only that sheet is selected
+  const index = all(wb, 'sheet').findIndex((s) => s.getAttribute('name') === layout.sheet), windows = all(wb, 'workbookView');
+  if (rows.length && all(wb, 'sheet').length > 1 && windows.length) {
+    windows[0].setAttribute('activeTab', String(index)); windows[0].removeAttribute('firstSheet');
+    for (const p of Object.keys(z.files).filter((n) => /^xl\/(work|chart)sheets\/[^/]+\.xml$/.test(n) && n !== path)) { const s = await z.file(p)!.async('string'); if (/<sheetView\b[^>]*\btabSelected="1"/.test(s)) z.file(p, s.replace(/(<sheetView\b[^>]*?) tabSelected="1"/g, '$1')); }
+    all(doc, 'sheetView').forEach((v) => v.setAttribute('tabSelected', '1'));
+  }
   z.file(path, print(doc)); z.file('xl/workbook.xml', print(wb)); if (styles) z.file('xl/styles.xml', print(styles));
   return save(z);
 }
@@ -277,14 +345,15 @@ async function fillWord(data: Buffer, layout: Layout, places: string[], rows: Ro
 export const display = (v: Value) => (v.type === 'date' ? v.text.replace(/^(\d{4})-(\d\d)-(\d\d)$/, '$3-$2-$1') : safe(v.text));
 export function kindOf(name: string): Kind {
   const x = name.split('.').pop()?.toLowerCase();
-  if (x === 'xlsx' || x === 'docx') return x;
-  throw new AppError(x === 'xls' || x === 'doc' ? `Open ${name} in ${x === 'xls' ? 'Excel' : 'Word'}, choose Save As, and save it as .${x}x. Then upload that file.` : 'Upload the format as an Excel (.xlsx) or Word (.docx) file. If the company only gave a PDF, ask it for the Excel or Word version.');
+  if (x === 'xlsx' || x === 'docx') return x; if (x === 'xls') return 'xlsx'; // both are Excel; the content tells them apart
+  throw new AppError(x === 'doc' ? `Open ${name} in Word, choose Save As, and save it as .docx. Then upload that file.` : 'Upload the format as an Excel (.xlsx, .xls) or Word (.docx) file. If the company only gave a PDF, ask it for the Excel or Word version.');
 }
-export async function findPlaces(kind: Kind, data: Buffer): Promise<{ layout: Layout; spots: Spot[] }> {
-  if (kind === 'docx') return findWord((await wordDoc(data)).doc);
-  const wb = await book(data), found = wb.worksheets.filter((w) => w.state === 'visible').map((w) => findExcel(wb, w));
+/** `choose` picks a sheet by name; without a choice the sheet with the most places is used. */
+export async function findPlaces(kind: Kind, data: Buffer, choose: (sheets: string[]) => string | undefined = () => undefined): Promise<{ layout: Layout; spots: Spot[]; sheets: string[] }> {
+  if (kind === 'docx') return { ...findWord((await wordDoc(data)).doc), sheets: [] };
+  const wb = await book(data), sheets = wb.worksheets.filter((w) => w.state === 'visible').map((w) => w.name), name = choose(sheets), found = wb.worksheets.filter((w) => (name ? w.name === name : w.state === 'visible')).map((w) => findExcel(wb, w));
   if (!found.length) throw unreadable();
-  return found.reduce((a, b) => (b.spots.length > a.spots.length ? b : a));
+  return { ...found.reduce((a, b) => (b.spots.length > a.spots.length ? b : a)), sheets };
 }
 export async function viewOf(kind: Kind, data: Buffer, layout: Layout, places: string[]): Promise<View> { return kind === 'docx' ? viewWord((await wordDoc(data)).doc, layout, new Set(places)) : viewExcel(await book(data), layout, new Set(places)); }
 export const fillFile = (kind: Kind, data: Buffer, layout: Layout, places: string[], rows: Row[]): Promise<Buffer> => (kind === 'docx' ? fillWord(data, layout, places, rows) : fillExcel(data, layout, places, rows));

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import test from 'node:test';
 import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
-import { guess, type FormatField } from '../../lib/format-fields';
+import { actionOf, autoValue, guess, sheetFor, suggest, type FormatField } from '../../lib/format-fields';
 import { fillFile, findPlaces, kindOf, plain, readExcel, viewOf, type Row } from '../../lib/format-files';
 import { addressForm, memberList, wordLetter } from '../sample-formats';
 
@@ -51,4 +52,30 @@ test('a Word letter: blanks, table cells and a member list', async () => {
 test('the picture for the screen shows the text and every place', async () => {
   for (const [kind, file] of [['xlsx', await memberList()], ['xlsx', await addressForm()], ['docx', await wordLetter()]] as const) { const { layout, spots } = await findPlaces(kind, file), v = JSON.stringify(await viewOf(kind, file, layout, spots.map((s) => s.at))); for (const s of spots) assert.ok(v.includes(`{"at":"${s.at}"}`), `${s.at} ${s.label}`); assert.ok(!v.includes('Sample Name')); }
 });
-test('old and unsupported files are refused with advice', () => { assert.throws(() => kindOf('a.xls'), /save it as \.xlsx/); assert.throws(() => kindOf('a.pdf'), /Excel or Word version/); });
+test('old and unsupported files are refused with advice', () => { assert.throws(() => kindOf('a.doc'), /save it as \.docx/); assert.throws(() => kindOf('a.pdf'), /Excel or Word version/); });
+
+const make = async (sheets: Record<string, unknown[][]>) => { const wb = new ExcelJS.Workbook(); for (const [n, rows] of Object.entries(sheets)) { const ws = wb.addWorksheet(n); rows.forEach((r) => ws.addRow(r)); } return Buffer.from(await wb.xlsx.writeBuffer()); };
+const read = async (file: Buffer, type: string) => { const r = await findPlaces('xlsx', file, (s) => sheetFor(s, [type])), x = suggest(r.spots, [], [type]); return { ...r, ...x, f: Object.fromEntries(x.fields.map((q) => [q.at, q])) }; };
+test('one file with a sheet per action: the right sheet, mandatory notes, pre-filled text and value lists', async () => {
+  const head = ['Sr_No', 'EndorsementType', 'Member_Name', 'Date_of_Birth', 'Gender', 'Relationship', 'Employee_Code', 'Date of deletion'], must = [null, 'Mandatory', 'Mandatory', 'Mandatory (DD/MMM/YYYY)', 'Mandatory', null, 'Mandatory if required to change', 'Mandatory'];
+  const file = await make({ Add: [must, head, ...Array(5).fill([null, 'Addition of member'])], Del: [must, head, ...Array(3).fill([null, 'Deletion of member'])], Correction: [must, head, [null, 'Change in DOB'], [null, 'Change in Name']], Description: [['All fields in text format'], [null, 'Gender', 'Relationship'], [null, 'Male', 'Self'], [null, 'Female', 'Spouse']] });
+  const add = await read(file, 'Addition of Member'), del = await read(file, 'Deletion of Member'), cor = await read(file, 'Correction of Member Details');
+  assert.deepEqual([add.layout.sheet, del.layout.sheet, cor.layout.sheet], ['Add', 'Del', 'Correction']); assert.deepEqual([add.f.B.source, add.f.B.options, del.f.B.options], ['fixed', ['Addition of member'], ['Deletion of member']]); assert.deepEqual([cor.f.B.type, cor.f.B.options], ['select', ['Change in DOB', 'Change in Name']]);
+  assert.deepEqual([add.f.D.type, add.f.D.required, add.f.F.required, add.f.G.required, add.f.E.options, add.f.F.options], ['date', true, false, false, ['Male', 'Female'], ['Self', 'Spouse']]); assert.deepEqual([add.skipped.map((s) => s.at), del.f.H.required], [['H'], true]);
+  const out = await fillFile('xlsx', file, add.layout, ['B', 'C', 'D'], [{ B: { type: 'text', text: 'Addition of member' }, C: { type: 'text', text: 'Asha' }, D: { type: 'date', text: '1992-08-15' } }]), ws = await sheet(out, 'Add');
+  assert.deepEqual([ws.getCell('B3').value, ws.getCell('C3').value, ws.getCell('D3').value, ws.getCell('B4').value], ['Addition of member', 'Asha', '15/Aug/1992', null]);
+});
+test('codes in headings, the member’s name, the age and the insurer’s own columns', async () => {
+  const file = await make({ Sheet1: [['Policy No', 'A- Addition \n D - Deletion\nC -Change *', 'Employee no *', 'Insured Name', 'Gender \nM-Male ; F- Female*', 'Date of Birth "DD/MM/YYYY" #*', 'Age', 'Date of Joining**', 'Date of Leaving**', 'Annual Premium']] }), a = await read(file, 'Addition of Member'), d = await read(file, 'Deletion of Member');
+  assert.deepEqual([a.f.A.source, a.f.B.source, a.f.G.source], ['policy_number', 'action', 'age']); assert.deepEqual([a.f.D.source, a.f.D.required], [undefined, true]); assert.deepEqual([a.f.E.label, a.f.E.options, a.f.E.help, a.f.F.label], ['Gender', ['M', 'F'], 'M = Male, F = Female', 'Date of Birth']);
+  assert.deepEqual([a.f.H.required, d.f.H.required, d.f.I.required], [true, false, true]); assert.deepEqual([a.skipped.map((s) => s.at), d.skipped.map((s) => s.at)], [['I', 'J'], ['J']]);
+  const code = (t: string) => autoValue(a.f.B, a.fields, { endorsement_type: t }, {}); assert.deepEqual(['Addition of Member', 'Deletion of Member', 'Change in Name', 'Other'].map(code), ['A', 'D', 'C', '']); assert.equal(actionOf('Addition / Deletion of Location'), null);
+  assert.equal(autoValue(a.f.G, a.fields, {}, { [a.f.F.key]: '1990-08-15', _effective: '2027-08-14' }), '36'); assert.equal(autoValue(a.f.G, a.fields, {}, { [a.f.F.key]: '1990-08-15', _effective: '2027-08-15' }), '37');
+});
+test('an old .xls file is filled in place and stays an .xls', async () => {
+  const file = fs.readFileSync('tests/fixtures/old-format.xls'), r = await read(file, 'Deletion of Member'); assert.deepEqual([r.layout.sheet, r.layout.table!.footer, r.f.C.options, r.f.D.type, r.f.D.required], ['Deletion', 25, ['Male', 'Female'], 'date', true]);
+  const rows = Array.from({ length: 30 }, (_, i): Row => ({ A: { type: 'text', text: `C-${i}` }, B: { type: 'text', text: 'Ashá ₹ & Co' }, D: { type: 'date', text: '2027-01-15' }, E: { type: 'number', text: '500000' } })), out = await fillFile('xlsx', file, r.layout, ['A', 'B', 'D', 'E'], rows);
+  assert.equal(out.subarray(0, 4).toString('hex'), 'd0cf11e0'); const back = await readExcel(out, { ...r.layout, table: { ...r.layout.table! } }, ['A', 'B', 'D', 'E'], 500);
+  assert.equal(back.length, 30); assert.deepEqual([back[29].values.A, back[29].values.B, (back[29].values.D as Date).toISOString().slice(0, 10), back[29].values.E], ['C-29', 'Ashá ₹ & Co', '2027-01-15', 500000]);
+  await assert.rejects(findPlaces('xlsx', Buffer.concat([file.subarray(0, 8), Buffer.alloc(3000)])), /could not be read/);
+});

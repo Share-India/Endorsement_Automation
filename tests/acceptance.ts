@@ -17,7 +17,7 @@ const ENV = { APP_URL: `http://localhost:${PORT}`, STORAGE_DIR: path.join(tmp, '
 Object.assign(process.env, ENV);
 
 const { migrate } = await import('../scripts/migrate'), { seed } = await import('../scripts/seed'), { startMail } = await import('../scripts/dev-mail'), { asSystem, pool, withCtx } = await import('../lib/db');
-const pg = new EmbeddedPostgres({ databaseDir: path.join(tmp, 'db'), user: 'postgres', password: 'owner', port: PG, persistent: false, initdbFlags: ['--encoding=UTF8', '--locale=C'], onLog: () => {}, onError: () => {} });
+const pg = new EmbeddedPostgres({ databaseDir: path.join(tmp, 'db'), user: 'postgres', password: 'owner', port: PG, persistent: false, initdbFlags: ['--encoding=UTF8', '--locale=C'], postgresFlags: ['-c', 'io_method=sync'], onLog: () => {}, onError: () => {} });
 let web: ReturnType<typeof spawn> | undefined, mail: Awaited<ReturnType<typeof startMail>> | undefined, passed = 0, failed = 0, out = '';
 const check = async (name: string, fn: () => unknown) => { try { await fn(); passed++; console.log(`  ok    ${name}`); } catch (e: any) { failed++; console.log(`  FAIL  ${name}\n        ${String(e.message).split('\n').slice(0, 6).join('\n        ')}`); } };
 const until = async (fn: () => Promise<unknown>, what: string, ms = 15000) => { const t = Date.now(); for (;;) { if (await fn().catch(() => false)) return; if (Date.now() - t > ms) throw new Error(`Timed out: ${what}`); await new Promise((r) => setTimeout(r, 120)); } };

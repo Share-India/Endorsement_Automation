@@ -1,5 +1,6 @@
 # Linux line endings everywhere: scripts with Windows endings do not run on the server
 * text=auto eol=lf
 *.xlsx binary
+*.xls binary
 *.docx binary
 *.png binary

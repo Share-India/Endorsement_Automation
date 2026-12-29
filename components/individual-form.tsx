@@ -3,7 +3,7 @@ import { useRouter } from 'next/navigation';
 import { useRef, useState } from 'react';
 import { Download } from 'lucide-react';
 import type { Field as F } from '@/lib/fields';
-import type { ClientFormat, Known } from '@/lib/format-fields';
+import { autoValue, type ClientFormat, type Known } from '@/lib/format-fields';
 import type { FormOptions } from '@/lib/form-options';
 import { showValue } from '@/lib/fields';
 import { api, Button, Field, FilePicker, formOf, save, toast, useAction } from './client';
@@ -17,7 +17,7 @@ export function FieldInput({ f, value, onChange, error }: { f: F; value: string;
     : f.type === 'textarea' ? <textarea {...p} rows={3} maxLength={f.max} /> : <input {...p} type={f.type === 'date' ? 'date' : f.type === 'email' ? 'email' : f.type === 'phone' ? 'tel' : 'text'} inputMode={f.type === 'number' ? 'decimal' : undefined} maxLength={f.type === 'text' ? f.max : undefined} />}</Field>;
 }
 /** What stands in every place of the insurer's form right now. */
-export const formatValues = (f: ClientFormat, known: Known, v: Record<string, string>) => Object.fromEntries(f.fields.map((q) => [q.at, q.source ? known[q.source] ?? '' : v[q.key] ? showValue(q, v[q.key]) : '']));
+export const formatValues = (f: ClientFormat, known: Known, v: Record<string, string>) => Object.fromEntries(f.fields.map((q) => [q.at, q.source ? autoValue(q, f.fields, known, v) : v[q.key] ? showValue(q, v[q.key]) : '']));
 export function IndividualForm({ o }: { o: FormOptions }) {
   const p = usePolicy(o), draft = useAction(), fm = p.format, router = useRouter(), key = useRef(crypto.randomUUID());
   const [details, setDetails] = useState<Record<string, string>>({}), [d, setD] = useState({ insuredName: '', description: '', effectiveDate: '', remarks: '' }), [files, setFiles] = useState<File[]>([]), [errors, setErrors] = useState<Record<string, string>>({}), [busy, setBusy] = useState(false);

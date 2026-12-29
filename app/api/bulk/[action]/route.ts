@@ -7,7 +7,7 @@ export const GET = route([], async ({ req, actor, params }) => { const f = await
 export const POST = route(['client'], async ({ req, actor, params }) => {
   const f = await readForm(req);
   if (!f.sheet) throw new AppError('Choose the completed Excel file.');
-  if (!/\.xlsx$/i.test(f.sheet.name) || f.sheet.data.length > 5 * 1048576) throw new AppError('Upload the completed list as an .xlsx file of at most 5 MB.');
+  if (!/\.xlsx?$/i.test(f.sheet.name) || f.sheet.data.length > 5 * 1048576) throw new AppError('Upload the completed list as an Excel file (.xlsx or .xls) of at most 5 MB.');
   switch (params.action) {
     case 'preview': return previewBulk(actor, f.data, f.sheet);
     case 'errors': return download(await errorReport(actor, f.data, f.sheet), 'error-report.xlsx', XLSX);

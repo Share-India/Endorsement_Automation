@@ -5,7 +5,7 @@ import { withCtx, type Actor, type Tx } from './db';
 import { AppError, notFound } from './errors';
 import { field } from './field-schema';
 import { checkField, type Field } from './fields';
-import { EFFECTIVE, guess, keyFrom, SOURCES, type ClientFormat, type FormatField, type Known, type Source } from './format-fields';
+import { actionOf, autoValue, EFFECTIVE, keyFrom, sheetFor, SOURCES, suggest, type ClientFormat, type FormatField, type Known, type Source } from './format-fields';
 import { fillFile, findPlaces, isColumn, isPlace, kindOf, viewOf, type Kind, type Layout, type Row, type View } from './format-files';
 import { fmtDate, todayIST } from './format';
 import { cleanName, fileProblem, load, store, withStored, type StoredFile, type Upload } from './storage';
@@ -22,7 +22,7 @@ export const forClient = (f: Format): ClientFormat => ({ id: f.id, insurer_id: f
 // Filling in ----------------------------------------------------------------------
 export type Filled = { ref: string; details: Record<string, string>; effective: string; remarks: string; known: Known };
 const today = () => fmtDate(todayIST());
-const rowOf = (f: Format, x: Filled, i: number): Row => Object.fromEntries(f.fields.map((q) => [q.at, q.source ? { type: q.source === 'serial' ? 'number' as const : 'text' as const, text: { ...x.known, serial: String(i + 1), reference: x.ref, today: today(), broker_name: 'Share India Insurance Brokers' }[q.source] ?? '' }
+const rowOf = (f: Format, x: Filled, i: number): Row => Object.fromEntries(f.fields.map((q) => [q.at, q.source ? { type: q.source === 'serial' || q.source === 'age' ? 'number' as const : 'text' as const, text: autoValue(q, f.fields, { ...x.known, serial: String(i + 1), reference: x.ref, today: today(), broker_name: 'Share India Insurance Brokers' }, { ...x.details, _effective: x.effective }) }
   : { type: q.type, text: q.key === '_effective' ? x.effective : q.key === '_remarks' ? x.remarks : x.details[q.key] ?? '' }]));
 const produce = async (f: Format, rows: Filled[]) => fillFile(f.kind, await load(f.storage_key), f.layout, f.fields.map((q) => q.at), rows.map((r, i) => rowOf(f, r, i)));
 export const blankFile = async (f: Format) => fillFile(f.kind, await load(f.storage_key), f.layout, [], []);
@@ -60,11 +60,13 @@ function checkFieldList(raw: unknown, kind: Kind, layout: Layout): FormatField[]
   const used: string[] = [], places = new Set<string>();
   const list = looseKey.parse(raw).map((r) => {
     const own = typeof r.key === 'string' && ['_effective', '_remarks'].includes(r.key) && !r.source ? r.key : '', at = String(r.at ?? '').trim();
-    const f = formatField.parse({ ...r, at: kind === 'xlsx' ? at.toUpperCase() : at, key: r.source ? `auto_${used.length}` : own ? own.slice(1) : r.key }) as FormatField;
+    const f = formatField.parse({ ...r, ...(r.source && Array.isArray(r.options) ? { options: r.options.filter((o) => String(o).trim()) } : {}), at: kind === 'xlsx' ? at.toUpperCase() : at, key: r.source ? `auto_${used.length}` : own ? own.slice(1) : r.key }) as FormatField;
     if (!isPlace(kind, f.at)) throw new AppError(`"${f.label}": enter the place in the file as a cell like C5${layout.table ? ', or a column like C' : ''}.`);
     if (isColumn(f.at) && !layout.table) throw new AppError(`"${f.label}": this file has no list with column headings, so enter one cell, for example ${f.at}5.`);
     if (places.has(f.at)) throw new AppError(`Two fields use the same place in the file: ${f.at}.`); places.add(f.at);
     f.key = own || (used.includes(f.key) ? keyFrom(f.label, used) : f.key); if (own) { f.type = own === '_effective' ? 'date' : 'text'; if (own === '_effective') f.required = true; } used.push(f.key);
+    if (f.source === 'fixed' && !f.options?.[0]) throw new AppError(`"${f.label}": enter the text that always stands there.`);
+    if (f.source === 'action' && f.options?.length !== 3) throw new AppError(`"${f.label}": enter three codes, for an addition, a deletion and a change, for example A, D, C.`);
     if (f.type === 'select' && !f.source && !f.options?.length) throw new AppError(`"${f.label}" is a choice list. Enter its choices.`);
     return f;
   });
@@ -74,35 +76,40 @@ function checkFieldList(raw: unknown, kind: Kind, layout: Layout): FormatField[]
 const settle = (layout: Layout, fields: FormatField[]): Layout => (fields.some((f) => isColumn(f.at)) ? layout : { ...layout, table: undefined });
 const SAMPLE: Record<Field['type'], string> = { text: 'Example', textarea: 'Example text', number: '100000', date: '2027-01-15', select: '', email: 'name@example.com', phone: '9876543210' };
 
-const body = z.object({ insurerId: z.uuid(), typeIds: z.array(z.uuid()).min(1, 'Choose at least one type of endorsement').max(100), id: z.uuid().optional(), fields: z.unknown().optional() });
+const body = z.object({ insurerId: z.uuid(), typeIds: z.array(z.uuid()).min(1, 'Choose at least one type of endorsement').max(100), id: z.uuid().optional(), sheet: z.string().max(100).optional(), fields: z.unknown().optional() });
 /** The uploaded file, or the stored one when only the fields of an existing format are changed. */
-async function source(tx: Tx, id: string | undefined, up: Upload | undefined): Promise<Upload> {
+async function source(tx: Tx, id: string | undefined, up: Upload | undefined): Promise<Upload & { sheet?: string }> {
   if (up) { kindOf(up.name); const p = fileProblem(up.name, up.data); if (p) throw new AppError(p); return up; }
   const f = id && await tx.one<Format>('SELECT * FROM insurer_formats WHERE id = $1', [id]); if (!f) throw new AppError('Choose the insurance company’s format file.');
-  return { name: f.file_name, data: await load(f.storage_key) };
+  return { name: f.file_name, data: await load(f.storage_key), sheet: f.layout.sheet };
 }
+const namesOf = async (tx: Tx, ids: string[]) => (await tx.all<{ name: string }>('SELECT name FROM endorsement_types WHERE id = ANY($1::uuid[])', [ids])).map((t) => t.name);
+/** The chosen sheet, or the one that fits the type of endorsement. */
+const pick = (want: string | undefined, types: string[]) => (sheets: string[]) => { if (want && !sheets.includes(want)) throw new AppError(`The sheet "${want}" is not in this file.`); return want ?? sheetFor(sheets, types); };
 /** Reads a file and suggests its fields. Nothing is saved. */
 export async function analyseFormat(a: Actor, raw: unknown, up?: Upload) {
   const d = body.parse(raw);
   return withCtx(a, async (tx) => {
-    const file = await source(tx, d.id, up), kind = kindOf(file.name), { layout, spots } = await findPlaces(kind, file.data);
-    const known = (await tx.all<{ fields: Field[] }>('SELECT fields FROM endorsement_types ORDER BY (id = ANY($1::uuid[])) DESC, sort', [d.typeIds])).flatMap((t) => t.fields), used: string[] = [], starred = spots.some((s) => /\*|mandatory/i.test(s.label));
-    const fields = spots.map((s) => { const f = guess(s, known, used, starred); used.push(f.key); return f; });
-    return { kind, fileName: file.name, table: !!layout.table, sheet: layout.sheet, examples: layout.table && kind === 'xlsx' ? layout.table.samples : 0, fields, view: await viewOf(kind, file.data, layout, fields.map((f) => f.at)) };
+    const file = await source(tx, d.id, up), kind = kindOf(file.name), types = await namesOf(tx, d.typeIds), { layout, spots, sheets } = await findPlaces(kind, file.data, pick(d.sheet ?? file.sheet, types));
+    const known = (await tx.all<{ fields: Field[] }>('SELECT fields FROM endorsement_types ORDER BY (id = ANY($1::uuid[])) DESC, sort', [d.typeIds])).flatMap((t) => t.fields);
+    const { fields, skipped } = suggest(spots, known, types);
+    return { kind, fileName: file.name, table: !!layout.table, sheet: layout.sheet, sheets, skipped, examples: layout.table && kind === 'xlsx' ? layout.table.samples : 0, fields, view: await viewOf(kind, file.data, layout, fields.map((f) => f.at)) };
   });
 }
 /** The file with example answers, so the administrator can open it and check that everything lands in the right place. */
 export async function sampleFormat(a: Actor, raw: unknown, up?: Upload): Promise<Upload> {
   const d = body.parse(raw);
   return withCtx(a, async (tx) => {
-    const file = await source(tx, d.id, up), kind = kindOf(file.name), found = (await findPlaces(kind, file.data)).layout, fields = checkFieldList(d.fields, kind, found), layout = settle(found, fields);
-    const row = (i: number): Row => Object.fromEntries(fields.map((f) => [f.at, f.source ? { type: f.source === 'serial' ? 'number' as const : 'text' as const, text: f.source === 'serial' ? String(i + 1) : f.source === 'today' ? today() : SOURCES[f.source] } : { type: f.type, text: f.options?.[0] ?? (f.type === 'text' ? `${SAMPLE.text} ${f.label}` : SAMPLE[f.type]) }]));
+    const file = await source(tx, d.id, up), kind = kindOf(file.name), types = await namesOf(tx, d.typeIds), found = (await findPlaces(kind, file.data, pick(d.sheet ?? file.sheet, types))).layout, fields = checkFieldList(d.fields, kind, found), layout = settle(found, fields);
+    const row = (i: number): Row => Object.fromEntries(fields.map((f) => [f.at, f.source ? { type: f.source === 'serial' || f.source === 'age' ? 'number' as const : 'text' as const, text: autoValue(f, fields, { ...SOURCES, serial: String(i + 1), today: today(), endorsement_type: types[0] }, Object.fromEntries(fields.map((q) => [q.key, SAMPLE[q.type]]))) } : { type: f.type, text: f.options?.[0] ?? (f.type === 'text' ? `${SAMPLE.text} ${f.label}` : SAMPLE[f.type]) }]));
     return { name: `Example ${file.name}`, data: await fillFile(kind, file.data, layout, fields.map((f) => f.at), layout.table ? [row(0), row(1)] : [row(0)]) };
   });
 }
 export async function saveFormat(a: Actor, raw: unknown, up?: Upload) {
-  const d = body.parse(raw), file = await withCtx(a, (tx) => source(tx, d.id, up)), kind = kindOf(file.name), found = (await findPlaces(kind, file.data)).layout;
-  const fields = checkFieldList(d.fields, kind, found), layout = settle(found, fields), places = fields.map((f) => f.at), view = await viewOf(kind, file.data, layout, places);
+  const d = body.parse(raw), { file, types } = await withCtx(a, async (tx) => ({ file: await source(tx, d.id, up), types: await namesOf(tx, d.typeIds) })), kind = kindOf(file.name), found = (await findPlaces(kind, file.data, pick(d.sheet ?? file.sheet, types))).layout;
+  const fields = checkFieldList(d.fields, kind, found), layout = settle(found, fields), unclear = types.find((t) => !actionOf(t)), code = fields.find((f) => f.source === 'action');
+  if (code && unclear) throw new AppError(`"${code.label}": the portal cannot tell whether "${unclear}" is an addition, a deletion or a change. Choose "Client answers" for this field, or leave that type out.`);
+  const places = fields.map((f) => f.at), view = await viewOf(kind, file.data, layout, places);
   await fillFile(kind, file.data, layout, places, []); // a file that cannot be written is refused now, not when a client submits
   const asked = fields.filter((f) => !f.source).map(({ source: _, ...f }) => f), questions = asked.some((f) => f.key === '_effective') ? asked : [EFFECTIVE, ...asked];
   return withStored([file], ([s]) => withCtx(a, async (tx) => {

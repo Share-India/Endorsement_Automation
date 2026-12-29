@@ -6,12 +6,18 @@ and the completed file is emailed to that company. Nobody has to convert anythin
 ## Add a format
 
 1. Administration, Insurance companies, Add. Enter the name, the endorsement email and the domains the company replies from, then **Save and add formats**. For an existing company, click **Formats**.
-2. Next to the type of endorsement, click **Add format** and choose the company's `.xlsx` or `.docx` file. Tick more types, or **All types of endorsement**, if the same file is used for them.
+2. Next to the type of endorsement, click **Add format** and choose the company's `.xlsx`, `.xls` or `.docx` file. Tick more types, or **All types of endorsement**, if the same file is used for them.
 3. The portal finds the blanks. Check the picture and the list of fields:
    - *Filled in by*: the client, or automatic (policy number, insured name, serial number, reference, today's date and so on).
    - Kind of answer, whether it is required, and the choices of a list.
    - Remove what must stay empty, such as a signature or "for office use".
+   - *Sheet to fill in*: a file with sheets such as Addition, Deletion and Correction is matched to the type by itself. Add the same file once per type.
+   - *Left empty*: premium, tax, pro rata and "RO/BO remarks" columns belong to the insurer, so clients are not asked for them. One click brings a column back.
 4. **Download an example** and open it. Save when it looks right.
+
+What the portal recognises by itself: `*` and "Mandatory" lines above the headings, drop-down lists, lists of allowed values on another sheet, codes such as "A - Addition, D - Deletion",
+text already written in every row (such as "Addition of member"), the way dates must be written, and Age, which it works out from the date of birth.
+Colours are not read: if a company marks mandatory columns only by colour, tick *Required* yourself.
 
 Take a moment for step 3. The portal recognises usual wording, but only you know what the company means.
 
@@ -19,7 +25,7 @@ Take a moment for step 3. The portal recognises usual wording, but only you know
 
 - **Excel:** Add a field, and type the cell (`C5`), or the column of the list (`C`).
 - **Word:** type `{{Name of the field}}` at that place in the file, save it and choose it again.
-- **PDF, .xls, .doc:** ask the company for the Excel or Word version, or open the file and save it as `.xlsx` or `.docx`.
+- **PDF, .doc:** ask the company for the Excel or Word version, or save a .doc as `.docx`. An old `.xls` file works as it is, and the company gets an `.xls` back; only one with formulas in the list must be saved as `.xlsx`.
 
 ## What the client sees
 

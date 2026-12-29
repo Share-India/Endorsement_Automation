@@ -8,12 +8,13 @@ export type Field = {
 };
 export const EMAIL_RE = /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[a-z]{2,}$/i;
 
-/** Accepts 2026-12-31, 31-12-2026, 31/12/2026 and real Excel dates. Returns YYYY-MM-DD, or null when it is not a real date. */
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+/** Accepts 2026-12-31, 31-12-2026, 31/12/2026, 31-Dec-2026, 31 December 2026 and real Excel dates. Returns YYYY-MM-DD, or null when it is not a real date. */
 export function parseDate(v: unknown): string | null {
   if (v instanceof Date) return isNaN(+v) ? null : v.toISOString().slice(0, 10);
   const s = String(v ?? '').trim();
-  const m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/), n = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
-  const [y, mo, d] = m ? [+m[1], +m[2], +m[3]] : n ? [+n[3], +n[2], +n[1]] : [0, 0, 0];
+  const m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/), n = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/), w = s.match(/^(\d{1,2})[-/. ]+([a-z]{3,9})[-/., ]+(\d{4})$/i);
+  const [y, mo, d] = m ? [+m[1], +m[2], +m[3]] : n ? [+n[3], +n[2], +n[1]] : w ? [+w[3], MONTHS.findIndex((x) => x === w[2].toLowerCase().slice(0, 3)) + 1, +w[1]] : [0, 0, 0];
   const t = new Date(Date.UTC(y, mo - 1, d));
   return y >= 1900 && y <= 2200 && t.getUTCMonth() === mo - 1 && t.getUTCDate() === d ? t.toISOString().slice(0, 10) : null;
 }

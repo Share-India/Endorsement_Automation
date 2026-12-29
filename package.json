@@ -25,6 +25,7 @@
   "dependencies": {
     "@fontsource-variable/public-sans": "^6.0.1",
     "@xmldom/xmldom": "^0.9.12",
+    "cfb": "^1.2.2",
     "exceljs": "^4.4.0",
     "imapflow": "^2.15.3",
     "jszip": "^3.10.2",

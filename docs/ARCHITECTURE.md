@@ -51,7 +51,7 @@ Client / employee browser
 ## Limits to know
 
 - Files: PDF, JPG, PNG, Word, Excel, CSV and ZIP up to 10 MB each, 10 files and 20 MB per submission. Bulk: 500 records per file.
-- Insurer formats: .xlsx and .docx. PDF, .xls and .doc must be saved as one of these first. Tick boxes in Word are not recognised.
+- Insurer formats: .xlsx, .xls (BIFF8, edited in place by `lib/xls.ts`) and .docx. PDF and .doc must be converted first. Tick boxes in Word are not recognised.
 - Uploaded files are checked by type and content, not scanned for viruses. Add a scanner on the server if your policy requires it.
 - The sign-in limit is kept in memory. Use one web process, or rely on the limit in the web server.
 - There is no two-step sign-in and no SMS or WhatsApp notification.
